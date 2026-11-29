@@ -1,0 +1,7 @@
+## Interface: 30300
+## Title: MultiBot Action List
+## Notes: A text menu for existing MultiBot tools.
+## Version: 0.2.5
+## SavedVariablesPerCharacter: MultiBotActionListSettings
+## RequiredDeps: MultiBot
+MultiBotActionList.lua
