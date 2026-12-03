@@ -1,6 +1,6 @@
 # MultiBot Action List
 
-A text-first WoW 3.3.5a addon for managing Playerbots through [MultiBot](https://github.com/Wishmaster117/MultiBot-Chatless) and [MultiBot Bridge](https://github.com/Wishmaster117/mod-multibot-bridge).
+A text-first WoW 3.3.5a addon for managing Playerbots through [MultiBot](https://github.com/Wishmaster117/MultiBot-Chatless) and [MultiBot Bridge](https://github.com/Daxaar/mod-multibot-bridge).
 
 ## Install and open
 
