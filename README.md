@@ -31,3 +31,7 @@ The full menu provides inventory, quests, spellbook, specialization choices, and
 | Commands | Compact commands |
 | --- | --- |
 | ![Full party commands](docs/screenshots/commands.png) | ![Compact party commands](docs/screenshots/compact-commands.png) |
+
+## Compact roster automation (0.2.8)
+
+Open `/mbmenusettings` or Interface > AddOns > MultiBot Action List. Automatically open the compact roster when a bridge-recognized bot joins your party/raid or after reload. Drag its title to save its position across the account; compact commands and the full menu each have separate shared positions (0.2.9). The first existing per-character roster location is migrated automatically. Closing it manually prevents automatic reopening until a new bot joins. Keep compact roster and commands open together (enabled by default) to use the Commands button or `/mbcommands` without hiding the roster. Both options may be disabled independently.

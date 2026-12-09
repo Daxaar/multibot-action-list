@@ -1,3 +1,37 @@
+-- Window positions are shared across this WoW account; character settings stay separate.
+local function layoutSettings()
+    if type(MultiBotActionListLayout) ~= "table" then MultiBotActionListLayout = {} end
+    return MultiBotActionListLayout
+end
+local function validPosition(p)
+    return type(p) == "table" and type(p.x) == "number" and type(p.y) == "number"
+end
+local function restorePosition(window, key, defaultX, defaultY)
+    local layout = layoutSettings()
+    -- Adopt the first available old per-character roster position on upgrade, without overriding shared positions.
+    if key == "roster" and not validPosition(layout[key]) and type(MultiBotActionListSettings) == "table" then
+        local legacy = MultiBotActionListSettings.dockPosition
+        if validPosition(legacy) then layout[key] = {x=legacy.x, y=legacy.y} end
+    end
+    local p = layout[key]
+    window:ClearAllPoints()
+    if validPosition(p) then
+        window:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", p.x, p.y)
+    else
+        window:SetPoint("CENTER", UIParent, "CENTER", defaultX or 0, defaultY or 0)
+    end
+end
+local function savePosition(window, key)
+    local left, top = window:GetLeft(), window:GetTop()
+    local parentLeft, parentBottom = UIParent:GetLeft(), UIParent:GetBottom()
+    if left and top and parentLeft and parentBottom then
+        local p = {x=left-parentLeft, y=top-parentBottom}
+        layoutSettings()[key] = p
+        window:ClearAllPoints()
+        window:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", p.x, p.y)
+        window:SetUserPlaced(false)
+    end
+end
 local frame = CreateFrame("Frame", "MultiBotActionListFrame", UIParent)
 frame:SetSize(420, 408)
 frame:SetPoint("CENTER")
@@ -22,7 +56,7 @@ grip:SetSize(360, 33)
 grip:EnableMouse(true)
 grip:RegisterForDrag("LeftButton")
 grip:SetScript("OnDragStart", function() frame:StartMoving() end)
-grip:SetScript("OnDragStop", function() frame:StopMovingOrSizing() end)
+grip:SetScript("OnDragStop", function() frame:StopMovingOrSizing(); savePosition(frame, frame.layoutKey or "main") end)
 
 local title = grip:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 title:SetAllPoints()
@@ -145,9 +179,15 @@ compactClose:SetScript("OnClick", function()
 end)
 
 local function updateWindowLayout(small)
+    frame:SetFrameStrata(small and "BACKGROUND" or "DIALOG")
     local width = small and 188 or 420
     local padding = small and 6 or 23
     frame:SetSize(width, small and 158 or 408)
+    local layoutKey = small and "commands" or "main"
+    if frame.layoutKey ~= layoutKey then
+        frame.layoutKey = layoutKey
+        restorePosition(frame, layoutKey, small and -110 or 0, 0)
+    end
     frame:SetBackdropColor(1, 1, 1, small and 0 or 1)
     frame:SetBackdropBorderColor(1, 1, 1, small and 0 or 1)
     grip:ClearAllPoints()
@@ -187,7 +227,7 @@ local function render()
     if choosing then
         character:SetText(#roster == 0 and "No online group members" or "Choose a character")
     else
-        character:SetText(selected or (page == "commands" and partyCommands and "")
+        character:SetText((page == "commands" and partyCommands and "") or selected
             or (small and "No character" or "No character selected"))
     end
     for i, tile in ipairs(tiles) do
@@ -526,6 +566,8 @@ back:SetScript("OnClick", function()
     render()
 end)
 
+local syncAutoDock, refreshCompactControls
+local autoOpened = false
 local function settings()
     if type(MultiBotActionListSettings) ~= "table" then
         MultiBotActionListSettings = {}
@@ -533,6 +575,8 @@ local function settings()
     if MultiBotActionListSettings.autoTarget == nil then
         MultiBotActionListSettings.autoTarget = true
     end
+    if MultiBotActionListSettings.autoRoster == nil then MultiBotActionListSettings.autoRoster = true end
+    if MultiBotActionListSettings.keepCompactTogether == nil then MultiBotActionListSettings.keepCompactTogether = true end
     return MultiBotActionListSettings
 end
 
@@ -568,8 +612,41 @@ explanation:SetPoint("RIGHT", options, "RIGHT", -20, 0)
 explanation:SetJustifyH("LEFT")
 explanation:SetText("Target an online group member to command them. Other targets, or no target, switch commands to Party.")
 
+local autoRoster = CreateFrame("CheckButton", nil, options, "UICheckButtonTemplate")
+autoRoster:SetPoint("TOPLEFT", 16, -129)
+autoRoster:SetSize(24, 24)
+local autoRosterLabel = autoRoster:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+autoRosterLabel:SetPoint("LEFT", autoRoster, "RIGHT", 5, 0)
+autoRosterLabel:SetText("Automatically open compact bot roster")
+local rosterExplanation = options:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+rosterExplanation:SetPoint("TOPLEFT", 45, -158)
+rosterExplanation:SetPoint("RIGHT", options, "RIGHT", -20, 0)
+rosterExplanation:SetJustifyH("LEFT")
+rosterExplanation:SetText("Open when a bot joins your party or raid, including after reload. Remembers the last position.")
+autoRoster:SetScript("OnClick", function(self)
+    settings().autoRoster = not not self:GetChecked()
+    if syncAutoDock then syncAutoDock(true) end
+end)
+
+local keepTogether = CreateFrame("CheckButton", nil, options, "UICheckButtonTemplate")
+keepTogether:SetPoint("TOPLEFT", 16, -202)
+keepTogether:SetSize(24, 24)
+local keepTogetherLabel = keepTogether:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+keepTogetherLabel:SetPoint("LEFT", keepTogether, "RIGHT", 5, 0)
+keepTogetherLabel:SetText("Keep compact roster and commands open together")
+local togetherExplanation = options:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+togetherExplanation:SetPoint("TOPLEFT", 45, -231)
+togetherExplanation:SetPoint("RIGHT", options, "RIGHT", -20, 0)
+togetherExplanation:SetJustifyH("LEFT")
+togetherExplanation:SetText("Use Commands on the roster or /mbcommands to open the compact command window independently.")
+keepTogether:SetScript("OnClick", function(self)
+    settings().keepCompactTogether = not not self:GetChecked()
+    if refreshCompactControls then refreshCompactControls() end
+end)
 options:SetScript("OnShow", function()
     autoTarget:SetChecked(settings().autoTarget == true)
+    autoRoster:SetChecked(settings().autoRoster == true)
+    keepTogether:SetChecked(settings().keepCompactTogether == true)
 end)
 autoTarget:SetScript("OnClick", function(self)
     settings().autoTarget = not not self:GetChecked()
@@ -655,7 +732,16 @@ handle:SetNormalFontObject(GameFontNormalSmall)
 handle:SetText("Bot roster")
 handle:RegisterForDrag("LeftButton")
 handle:SetScript("OnDragStart", function() dock:StartMoving() end)
-handle:SetScript("OnDragStop", function() dock:StopMovingOrSizing() end)
+local positionRestored = false
+local function restoreDockPosition()
+    if positionRestored then return end
+    positionRestored = true
+    restorePosition(dock, "roster", 240, 0)
+end
+handle:SetScript("OnDragStop", function()
+    dock:StopMovingOrSizing()
+    savePosition(dock, "roster")
+end)
 local dockClose = CreateFrame("Button", nil, dock, "UIPanelCloseButton")
 dockClose:SetPoint("TOPRIGHT", 3, 3)
 dockClose:SetSize(21, 21)
@@ -869,11 +955,32 @@ local function showQuests(name)
     end
 end
 
+local rowsByUnit = {}
+local function updateHealth(row)
+    if settings().showHealthBars == false then
+        row.name.health:SetWidth(row.name:GetWidth() - 2)
+        row.name.health:Show()
+        return
+    end
+    local unit = row.member.unit
+    local maximum = UnitHealthMax(unit)
+    local fraction = maximum > 0 and math.min(1, math.max(0, UnitHealth(unit) / maximum)) or 0
+    if fraction == 0 then
+        row.name.health:Hide()
+    else
+        row.name.health:SetWidth((row.name:GetWidth() - 2) * fraction)
+        row.name.health:Show()
+    end
+end
+
 local function setRow(row, member)
     row.member = member
     if not member then row:Hide(); return end
     local color = RAID_CLASS_COLORS[member.class] or {r = 0.4, g = 0.4, b = 0.4}
-    row.name:SetBackdropColor(color.r * 0.52, color.g * 0.52, color.b * 0.52, 1)
+    row.name:SetBackdropColor(color.r * 0.14, color.g * 0.14, color.b * 0.14, 1)
+    row.name.health:SetVertexColor(color.r * 0.52, color.g * 0.52, color.b * 0.52, 1)
+    rowsByUnit[member.unit] = row
+    updateHealth(row)
     row.name:SetBackdropBorderColor(color.r, color.g, color.b, 1)
     row.name.label:SetText(member.name .. " (" .. roleFor(member.name) .. ")")
     local snapshot = snapshots[member.name]
@@ -928,6 +1035,10 @@ local function drawDock()
             row.name:SetPoint("LEFT")
             row.name:SetSize(104, 22)
             row.name:SetBackdrop({bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1})
+            row.name.health = row.name:CreateTexture(nil, "ARTWORK")
+            row.name.health:SetTexture("Interface\\Buttons\\WHITE8X8")
+            row.name.health:SetPoint("TOPLEFT", 1, -1)
+            row.name.health:SetPoint("BOTTOMLEFT", 1, 1)
             row.name.label = row.name:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             row.name.label:SetAllPoints()
             row.name:SetScript("OnClick", function()
@@ -946,6 +1057,7 @@ local function drawDock()
             slots[i] = row
         end
     end
+    wipe(rowsByUnit)
     for i, row in ipairs(slots) do setRow(row, roster[i]) end
     handle:SetText(length > 0 and "Bot roster" or "No group members")
 end
@@ -956,11 +1068,17 @@ events:RegisterEvent("PARTY_MEMBERS_CHANGED")
 events:RegisterEvent("RAID_ROSTER_UPDATE")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:SetScript("OnEvent", function(_, event, prefix, message, channel, sender)
+    if event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" then
+        local row = rowsByUnit[prefix]
+        if row then updateHealth(row) end
+        return
+    end
     if event ~= "CHAT_MSG_ADDON" then
         if event == "PLAYER_ENTERING_WORLD" then
             if discardJob then discardJob.cancelled = true end
             snapshots, queued, active, discardRequest = {}, {}, nil, nil
         end
+        if syncAutoDock then syncAutoDock(false) end
         if not dock:IsShown() then return end
         refreshRoster()
         for _, member in ipairs(roster) do if not snapshots[member.name] then queueSnapshot(member.name) end end
@@ -1078,7 +1196,7 @@ dock:SetScript("OnUpdate", function(_, dt)
 end)
 
 handle:SetScript("OnClick", function()
-    dock:Hide()
+    if not settings().keepCompactTogether then dock:Hide() end
     refreshRoster()
     page, selected, lightweight = "characters", nil, false
     status:SetText("")
@@ -1087,7 +1205,20 @@ handle:SetScript("OnClick", function()
 end)
 
 dockClose:SetScript("OnClick", function() dock:Hide() end)
+local function updateHealthEvents()
+    if dock:IsShown() and settings().showHealthBars ~= false then
+        events:RegisterEvent("UNIT_HEALTH")
+        events:RegisterEvent("UNIT_MAXHEALTH")
+    else
+        events:UnregisterEvent("UNIT_HEALTH")
+        events:UnregisterEvent("UNIT_MAXHEALTH")
+    end
+end
+
+dock:SetScript("OnShow", updateHealthEvents)
 dock:SetScript("OnHide", function()
+    events:UnregisterEvent("UNIT_HEALTH")
+    events:UnregisterEvent("UNIT_MAXHEALTH")
     if discardJob then discardJob.cancelled = true end
     queued, active, discardRequest = {}, nil, nil
     if discardHover and GameTooltip:GetOwner() == discardHover.button then GameTooltip:Hide() end
@@ -1095,13 +1226,49 @@ dock:SetScript("OnHide", function()
     StaticPopup_Hide("MULTIBOT_ACTION_LIST_DISCARD")
 end)
 
-local function showDock()
+local function showDock(fromAuto)
+    autoOpened = fromAuto == true
+    restoreDockPosition()
     settings()
     refreshRoster()
     snapshots, nextRoles = {}, 0
     for _, member in ipairs(roster) do queueSnapshot(member.name) end
     drawDock()
     dock:Show()
+    if refreshCompactControls then refreshCompactControls() end
+end
+
+-- The bridge roster identifies controlled bots; ordinary player-only groups never auto-open.
+local previousBots = {}
+syncAutoDock = function(reset)
+    if reset then previousBots = {} end
+    if not settings().autoRoster then previousBots = {}; return end
+    refreshRoster()
+    if #roster == 0 then
+        previousBots = {}
+        if autoOpened and dock:IsShown() then dock:Hide() end
+        return
+    end
+    local bridge = MultiBot and MultiBot.bridge
+    if not bridge or not bridge.connected or type(bridge.roster) ~= "table" then return end
+    local known = {}
+    for _, entry in ipairs(bridge.roster) do
+        if type(entry) == "table" and type(entry.name) == "string" then known[entry.name:lower()] = true end
+    end
+    local current, added, found = {}, false, false
+    for _, member in ipairs(roster) do
+        local key = member.name:lower()
+        if known[key] then
+            current[key], found = true, true
+            if not previousBots[key] then added = true end
+        end
+    end
+    previousBots = current
+    if added and not dock:IsShown() then showDock(true)
+    elseif not found and autoOpened and dock:IsShown() then dock:Hide() end
+end
+if MultiBot and MultiBot.Comm and type(MultiBot.Comm.ApplyRosterPayload) == "function" then
+    hooksecurefunc(MultiBot.Comm, "ApplyRosterPayload", function() syncAutoDock(false) end)
 end
 
 local confirmToggle = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
@@ -1118,11 +1285,27 @@ hooksecurefunc(partyShortcut, "Show", function() confirmToggle:Show() end)
 hooksecurefunc(partyShortcut, "Hide", function() confirmToggle:Hide() end)
 if not partyShortcut:IsShown() then confirmToggle:Hide() end
 
+local healthToggle = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
+healthToggle:SetPoint("LEFT", confirmToggle, "LEFT", 146, 0)
+healthToggle:SetSize(22, 22)
+local healthLabel = healthToggle:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+healthLabel:SetPoint("LEFT", healthToggle, "RIGHT", 3, 0)
+healthLabel:SetText("Show health bars")
+healthToggle:SetScript("OnShow", function(self) self:SetChecked(settings().showHealthBars ~= false) end)
+healthToggle:SetScript("OnClick", function(self)
+    settings().showHealthBars = not not self:GetChecked()
+    updateHealthEvents()
+    if dock:IsShown() then drawDock() end
+end)
+hooksecurefunc(partyShortcut, "Show", function() healthToggle:Show() end)
+hooksecurefunc(partyShortcut, "Hide", function() healthToggle:Hide() end)
+if not partyShortcut:IsShown() then healthToggle:Hide() end
+
 local dockButton = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
 dockButton:SetPoint("RIGHT", partyShortcut, "LEFT", -5, 0)
 dockButton:SetSize(94, 22)
 dockButton:SetText("Compact roster")
-dockButton:SetScript("OnClick", function() frame:Hide(); showDock() end)
+dockButton:SetScript("OnClick", function() if not settings().keepCompactTogether then frame:Hide() end; showDock() end)
 hooksecurefunc(partyShortcut, "Show", function() dockButton:Show() end)
 hooksecurefunc(partyShortcut, "Hide", function() dockButton:Hide() end)
 if not partyShortcut:IsShown() then dockButton:Hide() end
@@ -1132,3 +1315,30 @@ SlashCmdList.MULTIBOTACTIONLISTROSTER = function()
     if dock:IsShown() then dock:Hide() else showDock() end
 end
 
+-- Compact party commands are an independent window from the roster.
+local function toggleCompactCommands()
+    if page == "commands" and lightweight and frame:IsShown() then frame:Hide(); return end
+    if not settings().keepCompactTogether then dock:Hide() end
+    refreshRoster()
+    page, selected, lightweight, partyCommands = "commands", nil, true, true
+    status:SetText("")
+    render()
+    frame:Show()
+end
+local rosterDivider = dock:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+rosterDivider:SetPoint("TOPLEFT", 88, -3)
+rosterDivider:SetText("||")
+local rosterCommands = CreateFrame("Button", nil, dock)
+rosterCommands:SetNormalFontObject(GameFontNormalSmall)
+rosterCommands:SetHighlightFontObject(GameFontHighlightSmall)
+rosterCommands:SetPoint("TOPLEFT", 94, 0)
+rosterCommands:SetSize(64, 18)
+rosterCommands:SetText("Commands")
+rosterCommands:SetScript("OnClick", toggleCompactCommands)
+refreshCompactControls = function()
+    local enabled = settings().keepCompactTogether
+    handle:SetWidth(enabled and 88 or 150)
+    if enabled then rosterDivider:Show(); rosterCommands:Show() else rosterDivider:Hide(); rosterCommands:Hide() end
+end
+SLASH_MULTIBOTACTIONLISTCOMMANDS1 = "/mbcommands"
+SlashCmdList.MULTIBOTACTIONLISTCOMMANDS = toggleCompactCommands
