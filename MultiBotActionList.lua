@@ -566,8 +566,12 @@ back:SetScript("OnClick", function()
     render()
 end)
 
-local syncAutoDock, refreshCompactControls
+local syncAutoDock, checkAutoDockAfterGroupChange, refreshCompactControls, refreshRosterAppearance
 local autoOpened = false
+local healthBarDimensions = {
+    healthBarWidth = {default = 104, min = 64, max = 240},
+    healthBarHeight = {default = 22, min = 14, max = 48},
+}
 local function settings()
     if type(MultiBotActionListSettings) ~= "table" then
         MultiBotActionListSettings = {}
@@ -578,6 +582,13 @@ local function settings()
     if MultiBotActionListSettings.autoRoster == nil then MultiBotActionListSettings.autoRoster = true end
     if MultiBotActionListSettings.keepCompactTogether == nil then MultiBotActionListSettings.keepCompactTogether = true end
     return MultiBotActionListSettings
+end
+
+local function healthBarDimension(key, value)
+    local limits = healthBarDimensions[key]
+    local number = tonumber(value)
+    if not number then return limits.default end
+    return math.max(limits.min, math.min(limits.max, math.floor(number + 0.5)))
 end
 
 local function syncTarget()
@@ -625,7 +636,7 @@ rosterExplanation:SetJustifyH("LEFT")
 rosterExplanation:SetText("Open when a bot joins your party or raid, including after reload. Remembers the last position.")
 autoRoster:SetScript("OnClick", function(self)
     settings().autoRoster = not not self:GetChecked()
-    if syncAutoDock then syncAutoDock(true) end
+    if checkAutoDockAfterGroupChange then checkAutoDockAfterGroupChange(true) end
 end)
 
 local keepTogether = CreateFrame("CheckButton", nil, options, "UICheckButtonTemplate")
@@ -643,10 +654,53 @@ keepTogether:SetScript("OnClick", function(self)
     settings().keepCompactTogether = not not self:GetChecked()
     if refreshCompactControls then refreshCompactControls() end
 end)
+
+local showLevel = CreateFrame("CheckButton", nil, options, "UICheckButtonTemplate")
+showLevel:SetPoint("TOPLEFT", 16, -271)
+showLevel:SetSize(24, 24)
+local showLevelLabel = options:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+showLevelLabel:SetPoint("LEFT", showLevel, "RIGHT", 5, 0)
+showLevelLabel:SetText("Show level next to roster role")
+showLevel:SetScript("OnClick", function(self)
+    settings().showRosterLevel = not not self:GetChecked()
+    if refreshRosterAppearance then refreshRosterAppearance() end
+end)
+
+local function dimensionField(key, title, x)
+    local label = options:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    label:SetPoint("TOPLEFT", x, -316)
+    label:SetText(title)
+    local input = CreateFrame("EditBox", nil, options, "InputBoxTemplate")
+    input:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 6, -7)
+    input:SetSize(64, 23)
+    input:SetAutoFocus(false)
+    input:SetNumeric(true)
+    input:SetMaxLetters(3)
+    local function readSetting()
+        input:SetText(tostring(healthBarDimension(key, settings()[key])))
+    end
+    input:SetScript("OnEditFocusLost", function(self)
+        local value = tonumber(self:GetText())
+        if value then
+            settings()[key] = healthBarDimension(key, value)
+            if refreshRosterAppearance then refreshRosterAppearance() end
+        end
+        readSetting()
+    end)
+    input:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    input:SetScript("OnEscapePressed", function(self) readSetting(); self:ClearFocus() end)
+    return readSetting
+end
+
+local loadHealthBarWidth = dimensionField("healthBarWidth", "Health bar width", 24)
+local loadHealthBarHeight = dimensionField("healthBarHeight", "Health bar height", 170)
 options:SetScript("OnShow", function()
     autoTarget:SetChecked(settings().autoTarget == true)
     autoRoster:SetChecked(settings().autoRoster == true)
     keepTogether:SetChecked(settings().keepCompactTogether == true)
+    showLevel:SetChecked(settings().showRosterLevel == true)
+    loadHealthBarWidth()
+    loadHealthBarHeight()
 end)
 autoTarget:SetScript("OnClick", function(self)
     settings().autoTarget = not not self:GetChecked()
@@ -956,6 +1010,17 @@ local function showQuests(name)
 end
 
 local rowsByUnit = {}
+local function updateRosterLabel(row)
+    local member = row.member
+    local role = roleFor(member.name)
+    if settings().showRosterLevel then
+        local level = UnitLevel(member.unit)
+        if level and level > 0 then role = role .. ":" .. level end
+    end
+    local text = member.name .. " (" .. role .. ")"
+    if row.name.label:GetText() ~= text then row.name.label:SetText(text) end
+end
+
 local function updateHealth(row)
     if settings().showHealthBars == false then
         row.name.health:SetWidth(row.name:GetWidth() - 2)
@@ -982,7 +1047,7 @@ local function setRow(row, member)
     rowsByUnit[member.unit] = row
     updateHealth(row)
     row.name:SetBackdropBorderColor(color.r, color.g, color.b, 1)
-    row.name.label:SetText(member.name .. " (" .. roleFor(member.name) .. ")")
+    updateRosterLabel(row)
     local snapshot = snapshots[member.name]
     row.bags.count:SetText(snapshot and tostring(snapshot.free) or "?")
     row:Show()
@@ -990,7 +1055,7 @@ end
 
 local function icon(row, index, texture, description, action)
     local button = CreateFrame("Button", nil, row)
-    button:SetPoint("LEFT", row, "LEFT", 107 + (index - 1) * 24, 0)
+    button:SetPoint("LEFT", row.name, "RIGHT", 3 + (index - 1) * 24, 0)
     button:SetSize(22, 22)
     button:SetNormalTexture("Interface\\Icons\\" .. texture)
     button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
@@ -1025,15 +1090,17 @@ end
 
 local function drawDock()
     local length = math.min(40, #roster)
-    dock:SetSize(math.max(180, math.ceil(length / 10) * 184), 21 + math.max(1, math.min(length, 10)) * 25)
+    local config = settings()
+    local width = healthBarDimension("healthBarWidth", config.healthBarWidth)
+    local height = healthBarDimension("healthBarHeight", config.healthBarHeight)
+    local columnWidth = width + 80
+    local rowHeight = math.max(22, height) + 3
+    dock:SetSize(math.max(180, math.ceil(length / 10) * columnWidth), 21 + math.max(1, math.min(length, 10)) * rowHeight)
     for i = 1, length do
         if not slots[i] then
             local row = CreateFrame("Frame", nil, dock)
-            row:SetPoint("TOPLEFT", math.floor((i - 1) / 10) * 184, -20 - ((i - 1) % 10) * 25)
-            row:SetSize(180, 23)
             row.name = CreateFrame("Button", nil, row)
             row.name:SetPoint("LEFT")
-            row.name:SetSize(104, 22)
             row.name:SetBackdrop({bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1})
             row.name.health = row.name:CreateTexture(nil, "ARTWORK")
             row.name.health:SetTexture("Interface\\Buttons\\WHITE8X8")
@@ -1056,10 +1123,19 @@ local function drawDock()
             icon(row, 3, "INV_Misc_Book_09", "Open this bot's quests", showQuests)
             slots[i] = row
         end
+        local row = slots[i]
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", math.floor((i - 1) / 10) * columnWidth, -20 - ((i - 1) % 10) * rowHeight)
+        row:SetSize(columnWidth - 4, rowHeight - 2)
+        row.name:SetSize(width, height)
     end
     wipe(rowsByUnit)
-    for i, row in ipairs(slots) do setRow(row, roster[i]) end
+    for i, row in ipairs(slots) do setRow(row, i <= length and roster[i] or nil) end
     handle:SetText(length > 0 and "Bot roster" or "No group members")
+end
+
+refreshRosterAppearance = function()
+    if dock:IsShown() then drawDock() end
 end
 
 local events = CreateFrame("Frame")
@@ -1078,7 +1154,7 @@ events:SetScript("OnEvent", function(_, event, prefix, message, channel, sender)
             if discardJob then discardJob.cancelled = true end
             snapshots, queued, active, discardRequest = {}, {}, nil, nil
         end
-        if syncAutoDock then syncAutoDock(false) end
+        if checkAutoDockAfterGroupChange then checkAutoDockAfterGroupChange(false) end
         if not dock:IsShown() then return end
         refreshRoster()
         for _, member in ipairs(roster) do if not snapshots[member.name] then queueSnapshot(member.name) end end
@@ -1176,7 +1252,7 @@ dock:SetScript("OnUpdate", function(_, dt)
         if #roster > 0 and comm.RequestStates then comm.RequestStates() end
     end
     for _, row in ipairs(slots) do
-        if row.member then row.name.label:SetText(row.member.name .. " (" .. roleFor(row.member.name) .. ")") end
+        if row.member then updateRosterLabel(row) end
     end
     if active or now < nextSend then return end
     if not MultiBot.bridge.inventoryExactCapable then return end
@@ -1247,25 +1323,48 @@ syncAutoDock = function(reset)
     if #roster == 0 then
         previousBots = {}
         if autoOpened and dock:IsShown() then dock:Hide() end
-        return
+        return GetNumPartyMembers() > 0 or GetNumRaidMembers() > 1
     end
     local bridge = MultiBot and MultiBot.bridge
-    if not bridge or not bridge.connected or type(bridge.roster) ~= "table" then return end
+    if not bridge or not bridge.connected or type(bridge.roster) ~= "table" then return true end
     local known = {}
     for _, entry in ipairs(bridge.roster) do
         if type(entry) == "table" and type(entry.name) == "string" then known[entry.name:lower()] = true end
     end
-    local current, added, found = {}, false, false
+    local current, added, found, unknown = {}, false, false, false
     for _, member in ipairs(roster) do
         local key = member.name:lower()
         if known[key] then
             current[key], found = true, true
             if not previousBots[key] then added = true end
+        else
+            unknown = true
         end
     end
     previousBots = current
     if added and not dock:IsShown() then showDock(true)
     elseif not found and autoOpened and dock:IsShown() then dock:Hide() end
+    return unknown
+end
+
+-- An invite can reach the party UI before the bridge knows the new member.
+-- Retry the unit list once, and refresh the bridge roster only for unresolved members.
+local groupCheck = 0
+checkAutoDockAfterGroupChange = function(reset)
+    groupCheck = groupCheck + 1
+    local generation = groupCheck
+    syncAutoDock(reset)
+    if not settings().autoRoster then return end
+
+    local function retry()
+        if groupCheck ~= generation or not syncAutoDock(false) then return false end
+        local bridge, comm = MultiBot.bridge, MultiBot.Comm
+        if bridge and bridge.connected and comm and comm.RequestRoster then comm.RequestRoster() end
+        return true
+    end
+    MultiBot.TimerAfter(0.2, function()
+        if retry() then MultiBot.TimerAfter(1, retry) end
+    end)
 end
 if MultiBot and MultiBot.Comm and type(MultiBot.Comm.ApplyRosterPayload) == "function" then
     hooksecurefunc(MultiBot.Comm, "ApplyRosterPayload", function() syncAutoDock(false) end)

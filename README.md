@@ -14,6 +14,8 @@ Copy `MultiBotActionList.lua` and `MultiBotActionList.toc` into `Interface/AddOn
 
 Each row shows a class-coloured name and a role inferred from bridge-reported combat strategies. The icons open bags, preview eligible discard candidates, and open the bot's quests. The bag badge shows free slots from the last successful scan.
 
+In `/mbmenusettings`, set the health bar width (64–240) and height (14–48) in UI units. Press Enter or leave the field to apply it to the open roster. Defaults are 104 × 22. **Show level next to roster role** adds the current level, for example `(D:20)`. These preferences are saved per character.
+
 | Roster and bag space | Per-bot quest shortcut |
 | --- | --- |
 | ![Compact roster with free bag slots](docs/screenshots/compact-roster.png) | ![Quest shortcut on the compact roster](docs/screenshots/quest-shortcut.png) |
