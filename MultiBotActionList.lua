@@ -666,6 +666,18 @@ showLevel:SetScript("OnClick", function(self)
     if refreshRosterAppearance then refreshRosterAppearance() end
 end)
 
+local showSelf = CreateFrame("CheckButton", nil, options, "UICheckButtonTemplate")
+showSelf:SetPoint("TOPLEFT", 16, -365)
+showSelf:SetSize(24, 24)
+local showSelfLabel = options:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+showSelfLabel:SetPoint("LEFT", showSelf, "RIGHT", 5, 0)
+showSelfLabel:SetText("Show my character first in the compact roster")
+showSelf:SetScript("OnClick", function(self)
+    settings().showSelf = not not self:GetChecked()
+    if not settings().showSelf then StaticPopup_Hide("MULTIBOT_ACTION_LIST_SELF_DISCARD") end
+    if refreshRosterAppearance then refreshRosterAppearance() end
+end)
+
 local function dimensionField(key, title, x)
     local label = options:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     label:SetPoint("TOPLEFT", x, -316)
@@ -699,6 +711,7 @@ options:SetScript("OnShow", function()
     autoRoster:SetChecked(settings().autoRoster == true)
     keepTogether:SetChecked(settings().keepCompactTogether == true)
     showLevel:SetChecked(settings().showRosterLevel == true)
+    showSelf:SetChecked(settings().showSelf == true)
     loadHealthBarWidth()
     loadHealthBarHeight()
 end)
@@ -866,7 +879,7 @@ local function cheapest(snapshot, greyStacks)
                 (quality == 0 or (quality == 1 and price > 0 and equipSlot == "")) then
                 local value = price * item.count
                 local candidate = {name = name, link = link, count = item.count, value = value, unitValue = price,
-                                   bag = item.bag, slot = item.slot, id = item.id}
+                                   bag = item.bag, slot = item.slot, id = item.id, slotLink = item.slotLink}
                 if greyStacks and quality == 0 then greyStacks[#greyStacks + 1] = candidate end
                 local best = white
                 if quality == 0 then best = grey end
@@ -957,11 +970,99 @@ local function offerDiscard(snapshot, bulk)
     confirmDiscard({name = snapshot.name, item = item, snapshot = snapshot})
 end
 
+local function playerBags(includeItems)
+    local snapshot = {name = UnitName("player"), items = {}, free = 0}
+    for bag = 0, NUM_BAG_SLOTS do
+        snapshot.free = snapshot.free + (GetContainerNumFreeSlots(bag) or 0)
+        if includeItems then
+            for slot = 1, GetContainerNumSlots(bag) do
+                local link = GetContainerItemLink(bag, slot)
+                local _, count, locked = GetContainerItemInfo(bag, slot)
+                local id = link and tonumber(link:match("item:(%d+)"))
+                if id and count and count > 0 and not locked then
+                    snapshot.items[#snapshot.items + 1] = {
+                        bag = bag, slot = slot, id = id, count = count, slotLink = link,
+                    }
+                end
+            end
+        end
+    end
+    return snapshot
+end
+
+local function discardPlayerItems(data)
+    if not dock:IsShown() or not settings().showSelf or data.name ~= UnitName("player") then return end
+    local stacks, count, total = 0, 0, 0
+    for _, item in ipairs(data.items or {data.item}) do
+        local _, currentCount, locked = GetContainerItemInfo(item.bag, item.slot)
+        if GetCursorInfo() or locked or currentCount ~= item.count
+            or GetContainerItemLink(item.bag, item.slot) ~= item.slotLink then
+            notice("Discard stopped. Your cursor is occupied or the bag contents changed.")
+            break
+        end
+        PickupContainerItem(item.bag, item.slot)
+        local kind, id = GetCursorInfo()
+        if kind ~= "item" or id ~= item.id then
+            ClearCursor()
+            notice("Discard stopped. Could not verify the item on the cursor.")
+            break
+        end
+        DeleteCursorItem()
+        if GetCursorInfo() then
+            ClearCursor()
+            notice("Discard stopped. The client did not delete the item.")
+            break
+        end
+        stacks, count, total = stacks + 1, count + item.count, total + item.value
+        if not data.items then
+            notice("Discarded " .. item.count .. " x " .. item.name .. ". Vendor value: " .. coin(item.value) .. ".")
+        end
+    end
+    if data.items then
+        notice("Discarded " .. count .. " item(s) in " .. stacks .. " stack(s). Total vendor value: " .. coin(total) .. ".")
+    end
+end
+
+StaticPopupDialogs.MULTIBOT_ACTION_LIST_SELF_DISCARD = {
+    text = "Permanently discard %s from your bags?",
+    button1 = DELETE or "Delete",
+    button2 = CANCEL,
+    timeout = 15,
+    hideOnEscape = true,
+    OnAccept = function(_, data) discardPlayerItems(data) end,
+}
+
 local discardHover
+local function discardPlayer(mouseButton)
+    if StaticPopup_Visible("MULTIBOT_ACTION_LIST_SELF_DISCARD") then return end
+    local snapshot = playerBags(true)
+    local bulk = mouseButton == "RightButton"
+    local items = bulk and {} or nil
+    local item, reason, loading = cheapest(snapshot, items)
+    if loading then notice(reason); return end
+    if bulk and #items == 0 then notice("No eligible grey stacks in your bags."); return end
+    if not bulk then
+        local hover = discardHover
+        if hover and hover.isPlayer and hover.data then item = hover.data.item end
+        if not item then notice(reason); return end
+        if settings().confirmDiscard == false and not (hover and hover.isPlayer and hover.data) then
+            notice("Wait for the item preview, then click again to discard.")
+            return
+        end
+    end
+    local data = {name = snapshot.name, items = items, item = item}
+    if settings().confirmDiscard == false then
+        discardPlayerItems(data)
+    else
+        local label = bulk and ("all " .. #items .. " eligible grey stacks") or (item.count .. " x " .. item.name)
+        StaticPopup_Show("MULTIBOT_ACTION_LIST_SELF_DISCARD", label, nil, data)
+    end
+end
 refreshDiscardPreview = function()
     local hover = discardHover
-    if not hover or GameTooltip:GetOwner() ~= hover.button or not partyMember(hover.name) then return end
-    local snapshot = freshSnapshot(hover.name)
+    if not hover or GameTooltip:GetOwner() ~= hover.button then return end
+    if not hover.isPlayer and not partyMember(hover.name) then return end
+    local snapshot = hover.isPlayer and playerBags(true) or freshSnapshot(hover.name)
     local item, reason, loading
     if snapshot then item, reason, loading = cheapest(snapshot) end
     hover.retryAt = loading and (GetTime() + 1) or nil
@@ -1012,7 +1113,7 @@ end
 local rowsByUnit = {}
 local function updateRosterLabel(row)
     local member = row.member
-    local role = roleFor(member.name)
+    local role = member.isPlayer and "You" or roleFor(member.name)
     if settings().showRosterLevel then
         local level = UnitLevel(member.unit)
         if level and level > 0 then role = role .. ":" .. level end
@@ -1048,7 +1149,7 @@ local function setRow(row, member)
     updateHealth(row)
     row.name:SetBackdropBorderColor(color.r, color.g, color.b, 1)
     updateRosterLabel(row)
-    local snapshot = snapshots[member.name]
+    local snapshot = member.isPlayer and playerBags(false) or snapshots[member.name]
     row.bags.count:SetText(snapshot and tostring(snapshot.free) or "?")
     row:Show()
 end
@@ -1062,21 +1163,28 @@ local function icon(row, index, texture, description, action)
     if index == 2 then button:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
     button:SetScript("OnClick", function(_, mouseButton)
         local member = row.member
-        if member and partyMember(member.name) then action(member.name, mouseButton) end
+        if not member then return end
+        if member.isPlayer then
+            if index == 1 then OpenAllBags()
+            elseif index == 2 then discardPlayer(mouseButton)
+            else ToggleFrame(QuestLogFrame) end
+        elseif partyMember(member.name) then
+            action(member.name, mouseButton)
+        end
     end)
     button:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText(description)
         local member = row.member
         if index == 2 and member then
-            discardHover = {button = self, name = member.name}
-            if not freshSnapshot(member.name) then queueSnapshot(member.name) end
+            discardHover = {button = self, name = member.name, isPlayer = member.isPlayer}
+            if not member.isPlayer and not freshSnapshot(member.name) then queueSnapshot(member.name) end
             refreshDiscardPreview()
             return
         end
         if index == 1 and member then
-            local snapshot = snapshots[member.name]
-            if not snapshot or GetTime() - snapshot.at >= 15 then queueSnapshot(member.name) end
+            local snapshot = member.isPlayer and playerBags(false) or snapshots[member.name]
+            if not member.isPlayer and (not snapshot or GetTime() - snapshot.at >= 15) then queueSnapshot(member.name) end
             GameTooltip:AddLine(snapshot and snapshot.free .. " free slots at last scan" or "Inventory pending", 1, 1, 1)
         end
         GameTooltip:Show()
@@ -1089,8 +1197,15 @@ local function icon(row, index, texture, description, action)
 end
 
 local function drawDock()
-    local length = math.min(40, #roster)
     local config = settings()
+    local player
+    if config.showSelf then
+        local name = UnitName("player")
+        local _, class = UnitClass("player")
+        if name then player = {name = name, class = class, unit = "player", isPlayer = true} end
+    end
+    local offset = player and 1 or 0
+    local length = math.min(40, #roster) + offset
     local width = healthBarDimension("healthBarWidth", config.healthBarWidth)
     local height = healthBarDimension("healthBarHeight", config.healthBarHeight)
     local columnWidth = width + 80
@@ -1110,7 +1225,7 @@ local function drawDock()
             row.name.label:SetAllPoints()
             row.name:SetScript("OnClick", function()
                 local member = row.member
-                if member then
+                if member and not member.isPlayer then
                     selected, page, lightweight = member.name, "main", false
                     render()
                     frame:Show()
@@ -1120,7 +1235,7 @@ local function drawDock()
             row.bags.count = row.bags:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
             row.bags.count:SetPoint("BOTTOMRIGHT", -1, 1)
             icon(row, 2, "INV_Misc_Bone_01", "Discard the lowest-value grey or eligible white stack", discard)
-            icon(row, 3, "INV_Misc_Book_09", "Open this bot's quests", showQuests)
+            icon(row, 3, "INV_Misc_Book_09", "Open quests", showQuests)
             slots[i] = row
         end
         local row = slots[i]
@@ -1130,7 +1245,9 @@ local function drawDock()
         row.name:SetSize(width, height)
     end
     wipe(rowsByUnit)
-    for i, row in ipairs(slots) do setRow(row, i <= length and roster[i] or nil) end
+    for i, row in ipairs(slots) do
+        setRow(row, i <= length and ((player and i == 1 and player) or roster[i - offset]) or nil)
+    end
     handle:SetText(length > 0 and "Bot roster" or "No group members")
 end
 
@@ -1140,6 +1257,7 @@ end
 
 local events = CreateFrame("Frame")
 events:RegisterEvent("CHAT_MSG_ADDON")
+events:RegisterEvent("BAG_UPDATE")
 events:RegisterEvent("PARTY_MEMBERS_CHANGED")
 events:RegisterEvent("RAID_ROSTER_UPDATE")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
@@ -1147,6 +1265,11 @@ events:SetScript("OnEvent", function(_, event, prefix, message, channel, sender)
     if event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" then
         local row = rowsByUnit[prefix]
         if row then updateHealth(row) end
+        return
+    end
+    if event == "BAG_UPDATE" then
+        local row = rowsByUnit.player
+        if dock:IsShown() and row then row.bags.count:SetText(tostring(playerBags(false).free)) end
         return
     end
     if event ~= "CHAT_MSG_ADDON" then
@@ -1300,6 +1423,7 @@ dock:SetScript("OnHide", function()
     if discardHover and GameTooltip:GetOwner() == discardHover.button then GameTooltip:Hide() end
     discardHover = nil
     StaticPopup_Hide("MULTIBOT_ACTION_LIST_DISCARD")
+    StaticPopup_Hide("MULTIBOT_ACTION_LIST_SELF_DISCARD")
 end)
 
 local function showDock(fromAuto)

@@ -107,3 +107,83 @@ assert(second.point[4]==400 and second.point[5]==600)
 command("MULTIBOTACTIONLISTCOMMANDS");assert(frames.MultiBotActionListFrame.point[4]==400 and frames.MultiBotActionListFrame.point[5]==600)
 assert(frames.MultiBotActionListFrame.strata=="BACKGROUND"); SlashCmdList.MULTIBOTACTIONLIST("Dax"); assert(frames.MultiBotActionListFrame.strata=="DIALOG")
 print("Compact roster lifecycle, positions and strata tests passed")
+
+-- The player row uses local bags and does not affect party auto-open.
+local currentDock = frames.MultiBotCompactRoster
+if currentDock:IsShown() then SlashCmdList.MULTIBOTACTIONLISTROSTER() end
+local playerOptions = frames.MultiBotActionListOptions
+local selfCheck
+for _, w in ipairs(all) do
+    if w.parent == playerOptions and w.template == "UICheckButtonTemplate" and type(w.point) == "table" and w.point[3] == -365 then
+        selfCheck = w
+    end
+end
+assert(selfCheck and not selfCheck:GetChecked())
+selfCheck:SetChecked(true)
+selfCheck.scripts.OnClick(selfCheck)
+MultiBotActionListSettings.autoRoster = true
+names = {"Human"}
+event("PARTY_MEMBERS_CHANGED")
+assert(not currentDock:IsShown())
+names = {}
+local bag = {{id=111, count=2}, {id=222, count=1}, {id=333, count=1}, {id=444, count=1}}
+local cursor, pending, deleted, openedBags, openedQuests = nil, nil, 0, 0, 0
+NUM_BAG_SLOTS = 4
+function GetContainerNumSlots(b) return b == 0 and 4 or 0 end
+function GetContainerNumFreeSlots(b) return b == 0 and deleted or 0 end
+function GetContainerItemLink(b,s) local item=b==0 and bag[s]; return item and "item:"..item.id or nil end
+function GetContainerItemInfo(b,s) local item=b==0 and bag[s]; if item then return "texture",item.count,item.locked end end
+function GetItemInfo(id)
+    return "Item "..id,"item:"..id,id==333 and 1 or 0,nil,nil,id==444 and "Quest" or "Misc",nil,nil,"",nil,id==222 and 5 or 1
+end
+function GetCursorInfo() if cursor then return "item",cursor.id,"item:"..cursor.id end end
+function PickupContainerItem(b,s) cursor=bag[s]; bag[s]=nil end
+function DeleteCursorItem() cursor=nil; deleted=deleted+1 end
+function GetCoinTextureString(v) return tostring(v) end
+function StaticPopup_Visible() return pending ~= nil end
+function StaticPopup_Show(_,_,_,data) pending=data end
+function OpenAllBags() openedBags=openedBags+1 end
+QuestLogFrame=widget('QuestLogFrame')
+function ToggleFrame(frame) assert(frame==QuestLogFrame); openedQuests=openedQuests+1 end
+SlashCmdList.MULTIBOTACTIONLISTROSTER()
+assert(currentDock:IsShown())
+local row, buttons
+for _, w in ipairs(all) do
+    if w:GetText() == "Me (You)" and w.parent and w.parent.parent.parent == currentDock then
+        row=w.parent.parent
+    end
+end
+assert(row and row.point[2]==0 and row.point[3]==-20)
+buttons={}
+for _, w in ipairs(all) do
+    if w.parent == row and w.scripts.OnEnter then buttons[#buttons+1]=w end
+end
+assert(#buttons==3)
+buttons[1].scripts.OnClick(buttons[1],"LeftButton")
+buttons[3].scripts.OnClick(buttons[3],"LeftButton")
+assert(openedBags==1 and openedQuests==1)
+local function click(button)
+    buttons[2].scripts.OnClick(buttons[2],button)
+    local data=pending; pending=nil
+    assert(data)
+    return data
+end
+local function accept(data) StaticPopupDialogs.MULTIBOT_ACTION_LIST_SELF_DISCARD.OnAccept(nil,data) end
+local data=click("LeftButton")
+assert(data.item.id==111 and deleted==0)
+bag[1].count=3
+accept(data)
+assert(deleted==0 and bag[1])
+bag[1].count=2
+cursor={id=666}
+accept(click("LeftButton"))
+assert(cursor.id==666 and deleted==0)
+cursor=nil
+accept(click("LeftButton"))
+assert(deleted==1 and not bag[1])
+local bulk=click("RightButton")
+assert(#bulk.items==1 and bulk.items[1].id==222)
+accept(bulk)
+assert(deleted==2 and bag[3] and bag[4])
+assert(click("LeftButton").item.id==333)
+print("Player roster row, native buttons and discard safeguards passed")

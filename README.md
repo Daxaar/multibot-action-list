@@ -37,3 +37,7 @@ The full menu provides inventory, quests, spellbook, specialization choices, and
 ## Compact roster automation (0.2.8)
 
 Open `/mbmenusettings` or Interface > AddOns > MultiBot Action List. Automatically open the compact roster when a bridge-recognized bot joins your party/raid or after reload. Drag its title to save its position across the account; compact commands and the full menu each have separate shared positions (0.2.9). The first existing per-character roster location is migrated automatically. Closing it manually prevents automatic reopening until a new bot joins. Keep compact roster and commands open together (enabled by default) to use the Commands button or `/mbcommands` without hiding the roster. Both options may be disabled independently.
+
+### Your character in the compact roster
+
+Enable **Show my character first in the compact roster** in `/mbmenusettings` on each character you want to show. Use `/mbroster` to open it while solo or in a player-only group. Automatic opening still requires a bot. Your row uses the same health display, opens your own bags and quest log, and applies the same discard and confirmation rules to your own carried bags. Discard deletes items permanently.
